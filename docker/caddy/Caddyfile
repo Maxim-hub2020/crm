@@ -1,7 +1,16 @@
 {$APP_DOMAIN} {
     encode zstd gzip
 
-    reverse_proxy nginx:80
+    handle /easymeasure/v1/* {
+        request_body {
+            max_size 25MB
+        }
+        reverse_proxy 172.18.0.1:8112
+    }
+
+    handle {
+        reverse_proxy nginx:80
+    }
 }
 
 calc.cehcrm.ru {
