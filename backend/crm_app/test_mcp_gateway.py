@@ -119,6 +119,58 @@ class RemoteMcpTests(TestCase):
         resource = self.rpc("resources/read", {"uri": production["uri"]})
         self.assertIn("# Технолог производства", resource.json()["result"]["contents"][0]["text"])
 
+    def test_calculator_archive_tools_respect_workspace_and_versions(self):
+        from .mcp_gateway import (
+            _call_delete_calculator_quote,
+            _call_get_calculator_quote,
+            _call_list_calculator_quotes,
+        )
+
+        quote = CalculatorQuote.objects.create(
+            workspace=self.workspace, quote_id="local-archive-test", number="1234",
+            payload={"status": "new", "result": {"total": 9000},
+                     "customer": {"clientName": "Архив", "clientPhone": "+79990000001"}},
+        )
+        other = Workspace.objects.create(name="Другой цех", slug="other-archive-test")
+        CalculatorQuote.objects.create(
+            workspace=other, quote_id="other-archive-test", number="1234",
+            payload={"status": "new", "result": {"total": 123}},
+        )
+        rows = _call_list_calculator_quotes(self.user, {"query": "КП №1234"})["quotes"]
+        self.assertEqual([row["quote_id"] for row in rows], [quote.quote_id])
+        result = _call_get_calculator_quote(self.user, {"query": "1234"})
+        self.assertEqual(result["quote_id"], quote.quote_id)
+        self.assertEqual(result["payload"]["customer"]["clientName"], "Архив")
+        with self.assertRaises(ValueError):
+            _call_delete_calculator_quote(self.user, {
+                "quote_id": quote.quote_id, "expected_updated_at": "stale", "confirm": True,
+            })
+        quote.refresh_from_db()
+        self.assertFalse(quote.lead_deleted)
+        with self.assertRaises(ValueError):
+            _call_delete_calculator_quote(self.user, {
+                "quote_id": quote.quote_id, "expected_updated_at": result["updated_at"], "confirm": False,
+            })
+        linked = CalculatorQuote.objects.create(
+            workspace=self.workspace, quote_id="linked-archive-test", number="1235",
+            project=self.project, payload={"status": "new", "result": {"total": 123}},
+        )
+        with self.assertRaises(ValueError):
+            _call_delete_calculator_quote(self.user, {
+                "quote_id": linked.quote_id, "expected_updated_at": linked.updated_at.isoformat(),
+                "confirm": True,
+            })
+        deleted = _call_delete_calculator_quote(self.user, {
+            "quote_id": quote.quote_id, "expected_updated_at": result["updated_at"], "confirm": True,
+        })
+        self.assertTrue(deleted["deleted"])
+        quote.refresh_from_db()
+        self.assertTrue(quote.lead_deleted)
+        self.assertFalse(quote.project_sync_disabled)
+        self.assertEqual(_call_list_calculator_quotes(self.user, {"query": "1234"})["quotes"], [])
+        self.assertTrue(CalculatorQuote.objects.filter(workspace=other, lead_deleted=False).exists())
+        self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
+
     def test_calculator_tools_use_connected_workspace_catalog(self):
         CalculatorSettings.objects.create(
             workspace=self.workspace,
