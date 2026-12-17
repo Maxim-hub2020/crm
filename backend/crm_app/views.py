@@ -1553,7 +1553,7 @@ def _draw_contract_parties(pdf, values, font_names, pdfmetrics, top):
         "К/с 30101810145250000974",
         "Телефон 89298191684",
     ]
-    left_y = top - 23
+    left_y = top - 13
     if legal:
         lines, size = _fit_pdf_text("\n".join(client_lines), 235, 151, pdfmetrics, regular, 10.5, multiline=True)
         if size < 8 or any(pdfmetrics.stringWidth(line, regular, size) > 235 for line in lines):
@@ -1563,8 +1563,19 @@ def _draw_contract_parties(pdf, values, font_names, pdfmetrics, top):
             pdf.drawString(left_x, left_y, line)
             left_y -= size * 1.18
     else:
-        for line in client_lines:
-            left_y = _draw_pdf_paragraph(pdf, line, left_x, left_y + 10.5, 235, pdfmetrics, regular, 10.5, 12.8)
+        pdf.setFont(regular, 10.5)
+        width = 235
+        for line in _wrap_pdf_text(client_lines, width, pdfmetrics, regular, 10.5):
+            # A pasted address can contain a single token wider than the column.
+            part = ""
+            for char in line:
+                if pdfmetrics.stringWidth(part + char, regular, 10.5) > width:
+                    pdf.drawString(left_x, left_y, part)
+                    left_y -= 14
+                    part = ""
+                part += char
+            pdf.drawString(left_x, left_y, part)
+            left_y -= 14
     pdf.setFont(regular, 10.5)
     right_y = top - 13
     for line in contractor_lines:
