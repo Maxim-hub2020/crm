@@ -1538,7 +1538,7 @@ def _draw_contract_parties(pdf, values, font_names, pdfmetrics, top):
 
     client_lines = [
         f"ФИО: {values.get('CLIENT_FULL_NAME') or values.get('CLIENT_SHORT_NAME') or ''}",
-        f"Адрес: {values.get('CLIENT_ADDRESS') or ''}",
+        f"Адрес: {values.get('PROJECT_ADDRESS') or values.get('OBJECT_ADDRESS') or ''}",
         f"Телефон: {values.get('CLIENT_PHONE') or ''}",
     ]
     legal = values["_IS_LEGAL_ENTITY"]
@@ -1573,8 +1573,9 @@ def _draw_contract_parties(pdf, values, font_names, pdfmetrics, top):
 
     signature_y = min(left_y, right_y) - (28 if legal else 58)
     customer_signature = ""
-    if legal and values["CLIENT_LEGAL_SIGNATORY"].strip():
-        surname, *names = values["CLIENT_LEGAL_SIGNATORY"].split()
+    signer = values.get("CLIENT_LEGAL_SIGNATORY") if legal else values.get("CLIENT_FULL_NAME") or values.get("CLIENT_SHORT_NAME")
+    if signer and signer.strip():
+        surname, *names = signer.split()
         initials = "".join(f"{name[0]}." for name in names)
         customer_signature = f"{initials} {surname}".strip()
     customer_line_end = 297
@@ -1586,11 +1587,8 @@ def _draw_contract_parties(pdf, values, font_names, pdfmetrics, top):
     pdf.drawCentredString((left_x + customer_line_end) / 2, signature_y - 10, "(подпись)")
     pdf.drawCentredString(430, signature_y - 10, "(подпись)")
     pdf.setFont(regular, 10.5)
-    client_name = values.get("CLIENT_FULL_NAME") or values.get("CLIENT_SHORT_NAME") or ""
     if customer_signature:
-        pdf.drawString(customer_line_end + 8, signature_y, customer_signature)
-    elif not legal:
-        pdf.drawString(left_x, signature_y + 4, client_name)
+        pdf.drawRightString(297, signature_y, customer_signature)
     pdf.drawRightString(533, signature_y + 4, "М.В. Лапунов")
 
 
