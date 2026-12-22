@@ -1,18 +1,31 @@
-FROM python:3.12-slim
+ARG LIBRARY_REGISTRY=public.ecr.aws/docker/library
+FROM ${LIBRARY_REGISTRY}/node:24-bookworm-slim AS calculator_engine
+ARG CALCULATOR_ENGINE_COMMIT=9b96ff0944aeeaba6880de7efde0e29de12c3f59
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/ceh-quote-engine
+RUN git init && git remote add origin https://github.com/Maxim-hub2020/calc-dush.git \
+    && git fetch --depth 1 origin "$CALCULATOR_ENGINE_COMMIT" \
+    && git checkout --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "$CALCULATOR_ENGINE_COMMIT" \
+    && rm -rf .git \
+    && npm ci \
+    && node scripts/test-archive-quote-engine.mjs
+
+FROM ${LIBRARY_REGISTRY}/python:3.12-slim
+COPY --from=calculator_engine /usr/local/bin/node /usr/local/bin/node
+COPY --from=calculator_engine /opt/ceh-quote-engine /opt/ceh-quote-engine
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-# system deps for psycopg (usually works without build deps with psycopg3 binary wheels)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-  && rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt \
-    && pip install --no-cache-dir gunicorn
+RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY . /app
 
@@ -22,4 +35,3 @@ RUN chmod +x /app/entrypoint.prod.sh
 ENTRYPOINT ["/app/entrypoint.prod.sh"]
 
 EXPOSE 8000
-ENTRYPOINT ["/app/entrypoint.prod.sh"]

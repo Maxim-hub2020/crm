@@ -1,0 +1,17 @@
+name: Calculator MCP verification
+on:
+  pull_request:
+    branches: [codex/timeweb-production]
+    paths:
+      - 'backend/**'
+      - '.github/workflows/calculator-mcp-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg LIBRARY_REGISTRY=docker.io/library -f backend/Dockerfile.prod -t crm-calculator-test backend
+      - run: docker run --rm --entrypoint python -e DJANGO_DEBUG=true -e ALLOWED_HOSTS=testserver crm-calculator-test manage.py test crm_app.test_mcp_gateway
