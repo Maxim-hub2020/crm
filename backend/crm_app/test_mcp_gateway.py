@@ -95,7 +95,9 @@ class RemoteMcpTests(TestCase):
         self.assertEqual(public_context.status_code, 200)
         public_payload = public_context.json()["result"]["structuredContent"]
         self.assertEqual(public_payload["scope"], "public_shower_design_only")
-        self.assertIn("# Технолог производства", public_payload["rules"])
+        self.assertTrue(any(heading in public_payload["rules"] for heading in ("# Технолог производства", "# Серверный технолог CEH CRM")))
+        for name in ("crm_archive_quote_catalog", "crm_preview_archive_quote", "crm_save_archive_quote", "crm_get_archive_quote_pdf", "crm_get_calculator_quote", "crm_list_calculator_quotes"):
+            self.assertIn(name, {item["name"] for item in tool_items})
         upload_tool = next(item for item in tool_items if item["name"] == "crm_upload_file")
         self.assertEqual(upload_tool["_meta"]["openai/fileParams"], ["file"])
         file_schema = upload_tool["inputSchema"]["$defs"]["OpenAIFile"]
