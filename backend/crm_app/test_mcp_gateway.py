@@ -95,7 +95,9 @@ class RemoteMcpTests(TestCase):
         self.assertEqual(public_context.status_code, 200)
         public_payload = public_context.json()["result"]["structuredContent"]
         self.assertEqual(public_payload["scope"], "public_shower_design_only")
-        self.assertIn("# Технолог производства", public_payload["rules"])
+        self.assertTrue(any(heading in public_payload["rules"] for heading in ("# Технолог производства", "# Серверный технолог CEH CRM")))
+        for name in ("crm_archive_quote_catalog", "crm_preview_archive_quote", "crm_save_archive_quote", "crm_get_archive_quote_pdf", "crm_get_calculator_quote", "crm_list_calculator_quotes"):
+            self.assertIn(name, {item["name"] for item in tool_items})
         upload_tool = next(item for item in tool_items if item["name"] == "crm_upload_file")
         self.assertEqual(upload_tool["_meta"]["openai/fileParams"], ["file"])
         file_schema = upload_tool["inputSchema"]["$defs"]["OpenAIFile"]
@@ -117,7 +119,89 @@ class RemoteMcpTests(TestCase):
         fetched = self.rpc("skills/get", {"uri": production["uri"]})
         self.assertEqual(fetched.json()["result"]["skill"], production)
         resource = self.rpc("resources/read", {"uri": production["uri"]})
-        self.assertIn("# Технолог производства", resource.json()["result"]["contents"][0]["text"])
+        self.assertEqual(resource.json()["result"]["contents"][0]["text"], public_payload["rules"])
+
+    def test_calculator_archive_tools_respect_workspace_and_versions(self):
+        from .mcp_gateway import (
+            _call_delete_calculator_quote,
+            _call_get_calculator_quote,
+            _call_list_calculator_quotes,
+        )
+
+        quote = CalculatorQuote.objects.create(
+            workspace=self.workspace, quote_id="local-archive-test", number="1234",
+            payload={"status": "new", "result": {"total": 9000},
+                     "customer": {"clientName": "Архив", "clientPhone": "+79990000001"}},
+        )
+        other = Workspace.objects.create(name="Другой цех", slug="other-archive-test")
+        CalculatorQuote.objects.create(
+            workspace=other, quote_id="other-archive-test", number="1234",
+            payload={"status": "new", "result": {"total": 123}},
+        )
+        rows = _call_list_calculator_quotes(self.user, {"query": "КП №1234"})["quotes"]
+        self.assertEqual([row["quote_id"] for row in rows], [quote.quote_id])
+        result = _call_get_calculator_quote(self.user, {"query": "1234"})
+        self.assertEqual(result["quote_id"], quote.quote_id)
+        self.assertEqual(result["payload"]["customer"]["clientName"], "Архив")
+        with self.assertRaises(ValueError):
+            _call_delete_calculator_quote(self.user, {
+                "quote_id": quote.quote_id, "expected_updated_at": "stale", "confirm": True,
+            })
+        quote.refresh_from_db()
+        self.assertFalse(quote.lead_deleted)
+        with self.assertRaises(ValueError):
+            _call_delete_calculator_quote(self.user, {
+                "quote_id": quote.quote_id, "expected_updated_at": result["updated_at"], "confirm": False,
+            })
+        linked = CalculatorQuote.objects.create(
+            workspace=self.workspace, quote_id="linked-archive-test", number="1235",
+            project=self.project, payload={"status": "new", "result": {"total": 123}},
+        )
+        with self.assertRaises(ValueError):
+            _call_delete_calculator_quote(self.user, {
+                "quote_id": linked.quote_id, "expected_updated_at": linked.updated_at.isoformat(),
+                "confirm": True,
+            })
+        deleted = _call_delete_calculator_quote(self.user, {
+            "quote_id": quote.quote_id, "expected_updated_at": result["updated_at"], "confirm": True,
+        })
+        self.assertTrue(deleted["deleted"])
+        quote.refresh_from_db()
+        self.assertTrue(quote.lead_deleted)
+        self.assertFalse(quote.project_sync_disabled)
+        self.assertEqual(_call_list_calculator_quotes(self.user, {"query": "1234"})["quotes"], [])
+        self.assertTrue(CalculatorQuote.objects.filter(workspace=other, lead_deleted=False).exists())
+        self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
+
+    def test_exact_quote_preview_save_and_original_pdf_link(self):
+        from . import archive_quote_engine
+        from urllib.parse import unquote
+        CalculatorSettings.objects.create(workspace=self.workspace, shower_catalog={"constructions":[{"id":"test"}]}, mirror_catalog={"materials":[{"id":"test"}]})
+        request = {"positions":[{"kind":"mirror","form":{"width":800,"height":1200,"materialId":"test"}}]}
+        result = {"total":9000,"quote":{"result":{"total":9000},"items":[{"kind":"mirror","quantity":1,"result":{"total":9000}}]}}
+        with patch.object(archive_quote_engine, "_engine", return_value=result):
+            preview = archive_quote_engine.preview(self.user, {"request":request})
+            self.assertFalse(CalculatorQuote.objects.filter(workspace=self.workspace).exists())
+            arguments = {"request":request,"preview_token":preview["preview_token"],"expected_total":9000,"confirm":True}
+            with self.assertRaises(ValueError):
+                archive_quote_engine.save(self.user, {**arguments,"expected_total":1})
+            saved = archive_quote_engine.save(self.user, arguments)
+            self.assertEqual(saved["number"], "1001")
+            self.assertTrue(saved["saved"])
+            self.assertEqual(archive_quote_engine.save(self.user, arguments)["quote_id"], saved["quote_id"])
+            self.assertEqual(CalculatorQuote.objects.filter(workspace=self.workspace).count(), 1)
+            self.assertEqual(Project.objects.filter(workspace=self.workspace).count(), 1)
+        link = archive_quote_engine.pdf_link(self.user, {"quote_id":saved["quote_id"]})
+        path = unquote(urlsplit(link["download_url"]).path)
+        with patch.object(archive_quote_engine, "_engine", return_value={"filename":"1001.pdf","pdf":base64.b64encode(b"%PDF-1.7").decode()}):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.content, b"%PDF-1.7")
+            self.assertIn("no-store", response["Cache-Control"])
+            record = CalculatorQuote.objects.get(quote_id=saved["quote_id"])
+            record.payload["status"] = "sent"
+            record.save()
+            self.assertEqual(self.client.get(path).status_code, 404)
 
     def test_calculator_tools_use_connected_workspace_catalog(self):
         CalculatorSettings.objects.create(
