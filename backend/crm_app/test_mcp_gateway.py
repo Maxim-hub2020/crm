@@ -119,7 +119,7 @@ class RemoteMcpTests(TestCase):
         fetched = self.rpc("skills/get", {"uri": production["uri"]})
         self.assertEqual(fetched.json()["result"]["skill"], production)
         resource = self.rpc("resources/read", {"uri": production["uri"]})
-        self.assertIn("# Технолог производства", resource.json()["result"]["contents"][0]["text"])
+        self.assertEqual(resource.json()["result"]["contents"][0]["text"], public_payload["rules"])
 
     def test_calculator_archive_tools_respect_workspace_and_versions(self):
         from .mcp_gateway import (
