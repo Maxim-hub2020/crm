@@ -229,6 +229,85 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
+        "name": "crm_list_calculator_quotes",
+        "title": "Архив КП калькулятора",
+        "description": "Поиск КП в архиве текущей компании по номеру, клиенту, телефону и ID. Возвращает номера, суммы, статус, связи и версию записи.",
+        "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string", "maxLength": 120},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        }, "additionalProperties": False},
+        "securitySchemes": [OAUTH_SCHEME],
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "crm_get_calculator_quote",
+        "title": "Карточка КП калькулятора",
+        "description": "Получить полный состав КП по точному номеру или ID, включая параметры, цены, клиента и связь с проектом. Не путать номер КП с номером проекта.",
+        "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string", "minLength": 1, "maxLength": 64},
+        }, "required": ["query"], "additionalProperties": False},
+        "securitySchemes": [OAUTH_SCHEME],
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "crm_delete_calculator_quote",
+        "title": "Удалить КП из архива",
+        "description": "Удалить только конкретное несвязанное КП из архива текущей компании. Требует подтверждения конкретного КП, ID и версии из crm_get_calculator_quote. Не удаляет проекты или платежи. Принятые и связанные КП защищены.",
+        "inputSchema": {"type": "object", "properties": {
+            "quote_id": {"type": "string", "minLength": 1, "maxLength": 64},
+            "expected_updated_at": {"type": "string", "minLength": 1},
+            "confirm": {"type": "boolean", "const": True},
+        }, "required": ["quote_id", "expected_updated_at", "confirm"], "additionalProperties": False},
+        "securitySchemes": [OAUTH_SCHEME],
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "crm_archive_quote_catalog",
+        "title": "Полный каталог штатного калькулятора",
+        "description": "Получить актуальные тарифы, точные ID материалов, фурнитуры, работ и групп для админского расчёта. Только администратор.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "securitySchemes": [OAUTH_SCHEME],
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "crm_preview_archive_quote",
+        "title": "Точный расчёт многопозиционного КП",
+        "description": "Считает позиции через тот же движок, что calc.cehcrm.ru. request.positions: kind mirror/shower, form с реальными ID каталога, quantity и positionName для зеркала; request.delivery и request.customer. Для изменения существующего КП передайте quote_id и expected_updated_at. Не сохраняет.",
+        "inputSchema": {"type": "object", "properties": {
+            "request": {"type": "object", "properties": {
+                "positions": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"type": "object", "properties": {
+                    "kind": {"type": "string", "enum": ["mirror", "shower"]},
+                    "form": {"type": "object"}, "quantity": {"type": "integer", "minimum": 1, "maximum": 999},
+                    "positionName": {"type": "string", "maxLength": 200}
+                }, "required": ["kind", "form"], "additionalProperties": False}},
+                "delivery": {"type": "object"}, "customer": {"type": "object"}
+            }, "required": ["positions"], "additionalProperties": False},
+            "quote_id": {"type": "string"}, "expected_updated_at": {"type": "string"}
+        }, "required": ["request"], "additionalProperties": False},
+        "securitySchemes": [OAUTH_SCHEME],
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "crm_save_archive_quote",
+        "title": "Сохранить КП в штатный архив",
+        "description": "После проверки цены сохраняет новое или редактирует допустимое КП. Передайте неизменённый request и preview_token из crm_preview_archive_quote, expected_total и confirm=true. Выдаёт фактический номер КП, повтор токена не создаёт дубликат.",
+        "inputSchema": {"type": "object", "properties": {
+            "request": {"type": "object"}, "preview_token": {"type": "string", "maxLength": 4096},
+            "expected_total": {"type": "number", "minimum": 0}, "confirm": {"type": "boolean", "const": True}
+        }, "required": ["request", "preview_token", "expected_total", "confirm"], "additionalProperties": False},
+        "securitySchemes": [OAUTH_SCHEME],
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "crm_get_archive_quote_pdf",
+        "title": "Оригинальный PDF КП",
+        "description": "Получить временную ссылку на PDF сохранённого КП, сформированный исключительно штатным PDF-шаблоном калькулятора. Передайте точный quote_id из архива. Ссылка действует 10 минут.",
+        "inputSchema": {"type": "object", "properties": {"quote_id": {"type": "string", "maxLength": 64}},
+            "required": ["quote_id"], "additionalProperties": False},
+        "securitySchemes": [OAUTH_SCHEME],
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
         "name": "crm_get",
         "title": "Карточка объекта CRM",
         "description": "Получить одну карточку CRM по внутреннему идентификатору. Для проекта сначала вызовите crm_resolve_project: никогда не передавайте номер заказа в поле id.",
@@ -708,6 +787,93 @@ def _call_save_calculator_quote(user, args):
     }
 
 
+def _calculator_archive_queryset(user):
+    from .models import CalculatorQuote
+    from .tenancy import current_workspace
+    return CalculatorQuote.objects.filter(workspace=current_workspace(user), lead_deleted=False)
+
+
+def _calculator_archive_summary(record):
+    from .calculator_leads import quote_summary
+
+    payload = record.payload if isinstance(record.payload, dict) else {}
+    customer = payload.get("customer") or payload.get("form") or {}
+    if not isinstance(customer, dict):
+        customer = {}
+    amount, summary = quote_summary(payload)
+    return {
+        "quote_id": record.quote_id,
+        "number": record.number,
+        "updated_at": record.updated_at.isoformat(),
+        "created_at": record.quote_created_at.isoformat(),
+        "project_id": record.project_id,
+        "status": payload.get("status", "new"),
+        "client_name": customer.get("clientName", ""),
+        "client_phone": customer.get("clientPhone", ""),
+        "amount": str(amount) if amount is not None else None,
+        "items": summary.get("items", []),
+    }
+
+
+def _call_list_calculator_quotes(user, args):
+    from django.db.models import Q
+
+    records = _calculator_archive_queryset(user)
+    query = str(args.get("query") or "").strip()
+    if query:
+        number = re.sub(r"^(?:КП\s*)?(?:№|#)?\s*", "", query, flags=re.IGNORECASE)
+        records = records.filter(
+            Q(number__iexact=number) | Q(quote_id__iexact=query)
+            | Q(payload__customer__clientName__icontains=query)
+            | Q(payload__customer__clientPhone__icontains=query)
+            | Q(payload__form__clientName__icontains=query)
+            | Q(payload__form__clientPhone__icontains=query)
+        )
+    limit = min(50, max(1, int(args.get("limit", 20))))
+    rows = list(records.order_by("-quote_created_at", "-id")[:limit + 1])
+    return {"quotes": [_calculator_archive_summary(row) for row in rows[:limit]], "has_more": len(rows) > limit}
+
+
+def _call_get_calculator_quote(user, args):
+    from django.db.models import Q
+
+    query = str(args["query"]).strip()
+    number = re.sub(r"^(?:КП\s*)?(?:№|#)?\s*", "", query, flags=re.IGNORECASE)
+    records = list(_calculator_archive_queryset(user).filter(
+        Q(number__iexact=number) | Q(quote_id=query)
+    )[:3])
+    if not records:
+        raise ValueError("КП не найдено в архиве текущей компании")
+    if len(records) != 1:
+        return {"ambiguous": True, "quotes": [_calculator_archive_summary(record) for record in records]}
+    record = records[0]
+    return {**_calculator_archive_summary(record), "payload": record.payload}
+
+
+def _call_delete_calculator_quote(user, args):
+    from django.db import transaction
+
+    if args.get("confirm") is not True:
+        raise ValueError("Подтвердите удаление конкретного КП")
+    if not user.is_admin():
+        raise PermissionError("Удалять КП может только администратор")
+    with transaction.atomic():
+        record = _calculator_archive_queryset(user).select_for_update().filter(quote_id=args["quote_id"]).first()
+        if record is None:
+            raise ValueError("КП не найдено или уже удалено")
+        if record.updated_at.isoformat() != args["expected_updated_at"]:
+            raise ValueError("КП изменилось после проверки; перечитайте карточку и подтвердите актуальную версию")
+        if record.project_id or record.quote_id.startswith("public-") or hasattr(record, "lead") or record.payload.get("status") == "accepted":
+            raise ValueError("Связанное с проектом или заявкой либо принятое КП нельзя удалить этим инструментом")
+        result = {"quote_id": record.quote_id, "number": record.number, "deleted": True}
+        # Tombstone prevents stale offline calculator copies recreating deleted quotes.
+        record.lead_deleted = True
+        record.project_sync_disabled = False
+        record.updated_by = user
+        record.save(update_fields=["lead_deleted", "project_sync_disabled", "updated_by", "updated_at"])
+        return result
+
+
 def _project_candidate(project):
     return {
         "project_id": project.id,
@@ -946,6 +1112,11 @@ def _execute_tool(user, token_record, name, args):
         "crm_finance_overview",
         "crm_calculator_catalog",
         "crm_calculate_product",
+        "crm_list_calculator_quotes",
+        "crm_get_calculator_quote",
+        "crm_archive_quote_catalog",
+        "crm_preview_archive_quote",
+        "crm_get_archive_quote_pdf",
         "crm_get",
         "crm_search",
     }
@@ -974,6 +1145,21 @@ def _execute_tool(user, token_record, name, args):
         return _call_calculate_product(user, args)
     if name == "crm_save_calculator_quote":
         return _call_save_calculator_quote(user, args)
+    if name == "crm_list_calculator_quotes":
+        return _call_list_calculator_quotes(user, args)
+    if name == "crm_get_calculator_quote":
+        return _call_get_calculator_quote(user, args)
+    if name == "crm_delete_calculator_quote":
+        return _call_delete_calculator_quote(user, args)
+    if name in {"crm_archive_quote_catalog", "crm_preview_archive_quote", "crm_save_archive_quote", "crm_get_archive_quote_pdf"}:
+        from . import archive_quote_engine
+        if name == "crm_archive_quote_catalog":
+            return archive_quote_engine.catalog(user)
+        if name == "crm_preview_archive_quote":
+            return archive_quote_engine.preview(user, args)
+        if name == "crm_save_archive_quote":
+            return archive_quote_engine.save(user, args)
+        return archive_quote_engine.pdf_link(user, args)
     if name == "crm_get":
         return _dispatch_viewset(user, args["resource"], "retrieve", int(args["id"]))
     if name == "crm_create":
@@ -1163,7 +1349,7 @@ def mcp_view(request):
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {"listChanged": False}, "resources": {}, "extensions": {"io.modelcontextprotocol/skills": {}}},
             "serverInfo": {"name": "ceh-crm-production", "version": "1.0.0"},
-            "instructions": "For fast voice replies, call crm_resolve_project once: it already returns the full project card, so do not follow it with crm_get. Use crm_finance_overview for company or project financial health; it returns deterministic CRM analytics and cash forecast without external AI. For a shower or mirror price, call crm_calculator_catalog first and then crm_calculate_product with exact catalog IDs; never invent IDs or calculate the price manually. Save a calculation to a project with crm_save_calculator_quote only after showing the total and receiving explicit confirmation. For project comments, tasks, project payments, updates, and uploads, pass the user's order number, address, client, or phone directly as project_query in the write tool; do not pre-search unless the result is ambiguous. For tasks, set priority to low, medium, or high from urgency and deadline, and pass the complete known action address; CRM fills missing city and district through DaData. Use the project address only for work at the client site, never for a procurement trip. Create general income or expenses not tied to an order as payments without project and without project_query. Before financial writes, resolve the account from the user’s explicit instruction and current account directory. Ask only if the account is missing or ambiguous. A direct instruction specifying the action and its parameters is confirmation; pass confirm=true without asking again. Never infer cash versus cashless. On possible_duplicate, inspect existing_payment_ids and do not write again unless the user confirms a distinct new payment with allow_duplicate=true. Never call a parameter error a denial of access. If the host blocks a tool before a CRM response, identify that as a host approval rejection, not a CRM error; do not bypass it. For payments, pass exact human-readable names in data.category_name and data.account_name; never substitute a similar category after an error. For transfers, explicitly ask for both source and destination accounts and use crm_transfer_money; transfers change account balances but never income, expense, profit, margin, or project costs. The categories 'Личные доходы' and 'Личные траты' must have affects_margin=false: they change the selected account and cash forecast but never business profit or margin. Use crm_adjust_balance only for a confirmed reconciliation difference: it changes cash balance but never monthly income, expenses, profit, or margin. A financial response with operation_committed=true is definitive confirmation that the operation is already saved: report success, include its ID, and never retry it or describe it as rejected. Tool errors do not revoke CRM access. For retryable invalid_input or not_found errors, inspect details, refresh the relevant CRM directory, correct the parameters, and retry the original action. If a payment category is invalid, use only an exact category from details or finance-categories and retry; never replace it with another category. Only invalid_token requires reconnecting. Never treat an order number as an internal ID. Confirm destructive, financial, approval, and administrative changes.",
+            "instructions": "For fast voice replies, call crm_resolve_project once: it already returns the full project card, so do not follow it with crm_get. Use crm_finance_overview for company or project financial health; it returns deterministic CRM analytics and cash forecast without external AI. For internal commercial offers use crm_archive_quote_catalog and crm_preview_archive_quote; after user confirms the displayed total, use crm_save_archive_quote and verify crm_get_calculator_quote, then crm_get_archive_quote_pdf. The public calculator tools are preliminary only. Do not invent IDs, prices, PDF layouts, or archive records. Save a calculation to a project with crm_save_calculator_quote only after showing the total and receiving explicit confirmation. For project comments, tasks, project payments, updates, and uploads, pass the user's order number, address, client, or phone directly as project_query in the write tool; do not pre-search unless the result is ambiguous. For tasks, set priority to low, medium, or high from urgency and deadline, and pass the complete known action address; CRM fills missing city and district through DaData. Use the project address only for work at the client site, never for a procurement trip. Create general income or expenses not tied to an order as payments without project and without project_query. Before financial writes, resolve the account from the user’s explicit instruction and current account directory. Ask only if the account is missing or ambiguous. A direct instruction specifying the action and its parameters is confirmation; pass confirm=true without asking again. Never infer cash versus cashless. On possible_duplicate, inspect existing_payment_ids and do not write again unless the user confirms a distinct new payment with allow_duplicate=true. Never call a parameter error a denial of access. If the host blocks a tool before a CRM response, identify that as a host approval rejection, not a CRM error; do not bypass it. For payments, pass exact human-readable names in data.category_name and data.account_name; never substitute a similar category after an error. For transfers, explicitly ask for both source and destination accounts and use crm_transfer_money; transfers change account balances but never income, expense, profit, margin, or project costs. The categories 'Личные доходы' and 'Личные траты' must have affects_margin=false: they change the selected account and cash forecast but never business profit or margin. Use crm_adjust_balance only for a confirmed reconciliation difference: it changes cash balance but never monthly income, expenses, profit, or margin. A financial response with operation_committed=true is definitive confirmation that the operation is already saved: report success, include its ID, and never retry it or describe it as rejected. Tool errors do not revoke CRM access. For retryable invalid_input or not_found errors, inspect details, refresh the relevant CRM directory, correct the parameters, and retry the original action. If a payment category is invalid, use only an exact category from details or finance-categories and retry; never replace it with another category. Only invalid_token requires reconnecting. Never treat an order number as an internal ID. Confirm destructive, financial, approval, and administrative changes.",
         })
     if method in {"notifications/initialized", "ping"}:
         return _rpc_result(message_id, {})

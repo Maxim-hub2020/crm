@@ -46,6 +46,7 @@ from .public_calculator import (
 from .public_production import public_production_intake_view
 from .public_designer_chat import public_designer_chat_view
 from .mcp_gateway import mcp_view
+from .archive_quote_engine import quote_pdf_view
 from .mcp_oauth import authorize as mcp_oauth_authorize, register_client as mcp_oauth_register, token as mcp_oauth_token
 
 router = DefaultRouter()
@@ -82,6 +83,7 @@ urlpatterns = [
     path("address-suggestions/", address_suggestions_view),
     path("chat-settings/", chat_settings_view),
     path("calculator-quotes/", calculator_quotes_view),
+    path("calculator-quote-pdf/<str:token>/", quote_pdf_view),
     path("calculator-quotes/<str:quote_id>/", calculator_quote_detail_view),
     path("calculator-settings/", calculator_settings_view),
     path("public-calculator/config/", public_calculator_config_view),
