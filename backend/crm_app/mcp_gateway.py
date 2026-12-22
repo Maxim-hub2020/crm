@@ -229,6 +229,39 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
+        "name": "crm_list_calculator_quotes",
+        "title": "Архив КП калькулятора",
+        "description": "Поиск КП в архиве текущей компании по номеру, клиенту, телефону и ID. Возвращает номера, суммы, статус, связи и версию записи.",
+        "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string", "maxLength": 120},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        }, "additionalProperties": False},
+        "securitySchemes": [OAUTH_SCHEME],
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "crm_get_calculator_quote",
+        "title": "Карточка КП калькулятора",
+        "description": "Получить полный состав КП по точному номеру или ID, включая параметры, цены, клиента и связь с проектом. Не путать номер КП с номером проекта.",
+        "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string", "minLength": 1, "maxLength": 64},
+        }, "required": ["query"], "additionalProperties": False},
+        "securitySchemes": [OAUTH_SCHEME],
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "crm_delete_calculator_quote",
+        "title": "Удалить КП из архива",
+        "description": "Удалить только конкретное несвязанное КП из архива текущей компании. Требует подтверждения конкретного КП, ID и версии из crm_get_calculator_quote. Не удаляет проекты или платежи. Принятые и связанные КП защищены.",
+        "inputSchema": {"type": "object", "properties": {
+            "quote_id": {"type": "string", "minLength": 1, "maxLength": 64},
+            "expected_updated_at": {"type": "string", "minLength": 1},
+            "confirm": {"type": "boolean", "const": True},
+        }, "required": ["quote_id", "expected_updated_at", "confirm"], "additionalProperties": False},
+        "securitySchemes": [OAUTH_SCHEME],
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
+    },
+    {
         "name": "crm_get",
         "title": "Карточка объекта CRM",
         "description": "Получить одну карточку CRM по внутреннему идентификатору. Для проекта сначала вызовите crm_resolve_project: никогда не передавайте номер заказа в поле id.",
@@ -708,6 +741,93 @@ def _call_save_calculator_quote(user, args):
     }
 
 
+def _calculator_archive_queryset(user):
+    from .models import CalculatorQuote
+    from .tenancy import current_workspace
+    return CalculatorQuote.objects.filter(workspace=current_workspace(user), lead_deleted=False)
+
+
+def _calculator_archive_summary(record):
+    from .calculator_leads import quote_summary
+
+    payload = record.payload if isinstance(record.payload, dict) else {}
+    customer = payload.get("customer") or payload.get("form") or {}
+    if not isinstance(customer, dict):
+        customer = {}
+    amount, summary = quote_summary(payload)
+    return {
+        "quote_id": record.quote_id,
+        "number": record.number,
+        "updated_at": record.updated_at.isoformat(),
+        "created_at": record.quote_created_at.isoformat(),
+        "project_id": record.project_id,
+        "status": payload.get("status", "new"),
+        "client_name": customer.get("clientName", ""),
+        "client_phone": customer.get("clientPhone", ""),
+        "amount": str(amount) if amount is not None else None,
+        "items": summary.get("items", []),
+    }
+
+
+def _call_list_calculator_quotes(user, args):
+    from django.db.models import Q
+
+    records = _calculator_archive_queryset(user)
+    query = str(args.get("query") or "").strip()
+    if query:
+        number = re.sub(r"^(?:КП\s*)?(?:№|#)?\s*", "", query, flags=re.IGNORECASE)
+        records = records.filter(
+            Q(number__iexact=number) | Q(quote_id__iexact=query)
+            | Q(payload__customer__clientName__icontains=query)
+            | Q(payload__customer__clientPhone__icontains=query)
+            | Q(payload__form__clientName__icontains=query)
+            | Q(payload__form__clientPhone__icontains=query)
+        )
+    limit = min(50, max(1, int(args.get("limit", 20))))
+    rows = list(records.order_by("-quote_created_at", "-id")[:limit + 1])
+    return {"quotes": [_calculator_archive_summary(row) for row in rows[:limit]], "has_more": len(rows) > limit}
+
+
+def _call_get_calculator_quote(user, args):
+    from django.db.models import Q
+
+    query = str(args["query"]).strip()
+    number = re.sub(r"^(?:КП\s*)?(?:№|#)?\s*", "", query, flags=re.IGNORECASE)
+    records = list(_calculator_archive_queryset(user).filter(
+        Q(number__iexact=number) | Q(quote_id=query)
+    )[:3])
+    if not records:
+        raise ValueError("КП не найдено в архиве текущей компании")
+    if len(records) != 1:
+        return {"ambiguous": True, "quotes": [_calculator_archive_summary(record) for record in records]}
+    record = records[0]
+    return {**_calculator_archive_summary(record), "payload": record.payload}
+
+
+def _call_delete_calculator_quote(user, args):
+    from django.db import transaction
+
+    if args.get("confirm") is not True:
+        raise ValueError("Подтвердите удаление конкретного КП")
+    if not user.is_admin():
+        raise PermissionError("Удалять КП может только администратор")
+    with transaction.atomic():
+        record = _calculator_archive_queryset(user).select_for_update().filter(quote_id=args["quote_id"]).first()
+        if record is None:
+            raise ValueError("КП не найдено или уже удалено")
+        if record.updated_at.isoformat() != args["expected_updated_at"]:
+            raise ValueError("КП изменилось после проверки; перечитайте карточку и подтвердите актуальную версию")
+        if record.project_id or record.quote_id.startswith("public-") or hasattr(record, "lead") or record.payload.get("status") == "accepted":
+            raise ValueError("Связанное с проектом или заявкой либо принятое КП нельзя удалить этим инструментом")
+        result = {"quote_id": record.quote_id, "number": record.number, "deleted": True}
+        # Tombstone prevents stale offline calculator copies recreating deleted quotes.
+        record.lead_deleted = True
+        record.project_sync_disabled = False
+        record.updated_by = user
+        record.save(update_fields=["lead_deleted", "project_sync_disabled", "updated_by", "updated_at"])
+        return result
+
+
 def _project_candidate(project):
     return {
         "project_id": project.id,
@@ -946,6 +1066,8 @@ def _execute_tool(user, token_record, name, args):
         "crm_finance_overview",
         "crm_calculator_catalog",
         "crm_calculate_product",
+        "crm_list_calculator_quotes",
+        "crm_get_calculator_quote",
         "crm_get",
         "crm_search",
     }
@@ -974,6 +1096,12 @@ def _execute_tool(user, token_record, name, args):
         return _call_calculate_product(user, args)
     if name == "crm_save_calculator_quote":
         return _call_save_calculator_quote(user, args)
+    if name == "crm_list_calculator_quotes":
+        return _call_list_calculator_quotes(user, args)
+    if name == "crm_get_calculator_quote":
+        return _call_get_calculator_quote(user, args)
+    if name == "crm_delete_calculator_quote":
+        return _call_delete_calculator_quote(user, args)
     if name == "crm_get":
         return _dispatch_viewset(user, args["resource"], "retrieve", int(args["id"]))
     if name == "crm_create":
